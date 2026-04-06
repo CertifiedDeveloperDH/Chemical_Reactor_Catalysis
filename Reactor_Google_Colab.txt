@@ -1,0 +1,231 @@
+from google.colab import files
+
+# ==========================================
+# AIRLIFT REACTOR - FINAL JOURNAL VERSION
+# ==========================================
+
+import numpy as np
+from scipy.integrate import solve_ivp
+import matplotlib.pyplot as plt
+
+plt.rcParams.update({
+    "font.size": 12,
+    "figure.figsize": (6,4),
+})
+
+# ==========================================
+# PARAMETERS
+# ==========================================
+
+KA = 0.2
+k = 0.15
+PH2 = 20
+KB = 0.05
+
+kla = 1.0
+H_henry = 0.05
+
+Ur = 0.08
+Ud = 0.08
+H = 3.0
+
+Ccat = 40
+
+CA_feed = 18
+CH2_feed = 2
+alpha = 0.6
+
+# ==========================================
+# REACTION RATE
+# ==========================================
+
+def reaction_rate(CA, CH2):
+    CA = max(CA, 1e-8)
+    CH2 = max(CH2, 1e-8)
+
+    PH2_local = CH2 / H_henry
+
+    num = k * KA * CA * KB * PH2_local
+    denom = (1 + KA*CA + KB*PH2_local)**2
+
+    return (num / denom) * Ccat
+
+# ==========================================
+# RISER & DOWNCOMER
+# ==========================================
+
+def riser(z, y):
+    CA, CH2 = y
+
+    rA = reaction_rate(CA, CH2)
+    CH2_star = H_henry * PH2
+
+    dCA = -rA / Ur
+    dCH2 = kla*(CH2_star - CH2) - rA / Ur
+
+    return [dCA, dCH2]
+
+def downcomer(z, y):
+    CA, CH2 = y
+
+    rA = reaction_rate(CA, CH2)
+
+    dCA = -rA / Ud
+    dCH2 = -rA / Ud
+
+    return [dCA, dCH2]
+
+# ==========================================
+# SOLVER LOOP (RECIRCULATION)
+# ==========================================
+
+y0 = [CA_feed, CH2_feed]
+
+for i in range(100):
+
+    sol_r = solve_ivp(
+        riser,
+        [0, H],
+        y0,
+        t_eval=np.linspace(0, H, 150)
+    )
+
+    sol_d = solve_ivp(
+        downcomer,
+        [H, 0],
+        sol_r.y[:, -1],
+        t_eval=np.linspace(H, 0, 150)
+    )
+
+    CA_rec = min(sol_d.y[0, -1], CA_feed)
+    CH2_rec = sol_d.y[1, -1]
+
+    CA_new = (1 - alpha)*CA_rec + alpha*CA_feed
+    CH2_new = (1 - alpha)*CH2_rec + alpha*CH2_feed
+
+    y_new = [CA_new, CH2_new]
+
+    if np.linalg.norm(np.array(y_new) - np.array(y0)) < 1e-6:
+        print(f"Convergió en iteración {i+1}")
+        break
+
+    y0 = y_new
+
+# ==========================================
+# RESULTS
+# ==========================================
+
+# RISER
+z_r = sol_r.t
+CA_r = sol_r.y[0]
+CH2_r = sol_r.y[1]
+
+# DOWNCOMER (eje continuo)
+z_d = H + (H - sol_d.t)
+CA_d = sol_d.y[0]
+CH2_d = sol_d.y[1]
+
+# TOTAL
+z_total = np.concatenate((z_r, z_d))
+CA_total = np.concatenate((CA_r, CA_d))
+CH2_total = np.concatenate((CH2_r, CH2_d))
+
+# ==========================================
+# CONVERSIONES
+# ==========================================
+
+# 1. GLOBAL (continua)
+X_global_profile = (CA_feed - CA_total) / CA_feed
+
+# 2. POR ZONAS (física)
+X_riser = (CA_feed - CA_r) / CA_feed
+CA_r_out = CA_r[-1]
+X_down = (CA_r_out - CA_d) / CA_r_out
+
+# 3. GLOBAL REAL
+CA_out = CA_rec
+X_global = (CA_feed - CA_out) / CA_feed
+
+# ==========================================
+# VELOCIDAD DE REACCIÓN
+# ==========================================
+
+r_r = [reaction_rate(CA_r[i], CH2_r[i]) for i in range(len(CA_r))]
+r_d = [reaction_rate(CA_d[i], CH2_d[i]) for i in range(len(CA_d))]
+
+# ==========================================
+# FIGURE 1: CONCENTRATIONS
+# ==========================================
+
+plt.figure()
+plt.plot(z_r, CA_r, label="C_A (riser)")
+plt.plot(z_d, CA_d, '--', label="C_A (downcomer)")
+plt.plot(z_r, CH2_r, label="H2 (riser)")
+plt.plot(z_d, CH2_d, '--', label="H2 (downcomer)")
+plt.axvline(x=H, linestyle='--')
+plt.xlabel("Axial coordinate (m)")
+plt.ylabel("Concentration (mol/m³)")
+plt.title("Concentration profiles")
+plt.legend()
+plt.grid()
+plt.tight_layout()
+plt.savefig("figure1.pdf", bbox_inches='tight')  # ✔ AQUÍ
+plt.show()
+
+# ==========================================
+# FIGURE 2A: GLOBAL CONVERSION (CONTINUOUS)
+# ==========================================
+
+plt.figure()
+plt.plot(z_total, X_global_profile)
+plt.axvline(x=H, linestyle='--')
+plt.xlabel("Axial coordinate (m)")
+plt.ylabel("Global conversion")
+plt.title("Global conversion profile (continuous)")
+plt.grid()
+plt.tight_layout()
+plt.savefig("figure2.pdf", bbox_inches='tight')  # ✔ AQUÍ
+plt.show()
+
+# ==========================================
+# FIGURE 2B: LOCAL CONVERSION (ZONES)
+# ==========================================
+
+plt.figure()
+plt.plot(z_r, X_riser, label="Riser")
+plt.plot(z_d, X_down, '--', label="Downcomer")
+plt.axvline(x=H, linestyle='--')
+plt.xlabel("Axial coordinate (m)")
+plt.ylabel("Local conversion")
+plt.title("Zone-based conversion")
+plt.legend()
+plt.grid()
+plt.tight_layout()
+plt.savefig("figure3.pdf", bbox_inches='tight')  # ✔ AQUÍ
+plt.show()
+
+# ==========================================
+# FIGURE 3: REACTION RATE
+# ==========================================
+
+plt.figure()
+plt.plot(z_r, r_r, label="Riser")
+plt.plot(z_d, r_d, '--', label="Downcomer")
+plt.axvline(x=H, linestyle='--')
+plt.xlabel("Axial coordinate (m)")
+plt.ylabel("Reaction rate (mol/m³·s)")
+plt.title("Reaction rate profile")
+plt.legend()
+plt.grid()
+plt.tight_layout()
+plt.savefig("figure4.pdf", bbox_inches='tight')  # ✔ AQUÍ
+plt.show()
+files.download("figure1.pdf")
+files.download("figure2.pdf")
+files.download("figure3.pdf")
+files.download("figure4.pdf")
+# ==========================================
+# PRINT RESULT
+# ==========================================
+
+print(f"Global conversion: {X_global:.3f}")
